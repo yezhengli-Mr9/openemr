@@ -25,15 +25,15 @@ use OpenEMR\Common\Uuid\UuidRegistry;
 function saveProcedureOrderCodes($formid, $postData): array
 {
     // The answers are deleted and written again, so the delete and every write
-    // after it commit together: if one fails, or the request ends early, the
-    // order keeps its earlier answers. The transactions saveProcedureAnswers()
+    // after it commit together: statements throw on failure so the rollback
+    // finishes before the request ends. The transactions saveProcedureAnswers()
     // opens join this one instead of committing it.
     return QueryUtils::inOuterTransaction(function () use ($formid, $postData): array {
         QueryUtils::sqlStatementThrowException("DELETE FROM procedure_answers WHERE procedure_order_id = ?", [$formid]);
 
         // Track existing order codes by sequence
         $existingCodes = [];
-        $existingQuery = sqlStatement(
+        $existingQuery = QueryUtils::sqlStatementThrowException(
             "SELECT procedure_order_seq
              FROM procedure_order_code
              WHERE procedure_order_id = ?
@@ -110,7 +110,7 @@ function saveProcedureOrderCodes($formid, $postData): array
                 $order_seq = $existing_seq;
             } else {
                 // INSERT new record - get next sequence
-                $order_seq_result = sqlQuery(
+                $order_seq_result = QueryUtils::querySingleRow(
                     "SELECT IFNULL(MAX(procedure_order_seq), 0) + 1 AS seq
                      FROM procedure_order_code
                      WHERE procedure_order_id = ?",
@@ -145,7 +145,7 @@ function saveProcedureOrderCodes($formid, $postData): array
  */
 function insertProcedureOrderCode($formid, $order_seq, $data, $ptid): void
 {
-    sqlInsert(
+    QueryUtils::sqlInsert(
         "INSERT INTO procedure_order_code SET
            procedure_order_id = ?,
            procedure_order_seq = ?,
@@ -185,7 +185,7 @@ function saveProcedureSpecimens($formid, $order_seq, $postData, $index): void
 {
     // Get existing ACTIVE specimens for this order line
     $existingSpecimens = [];
-    $existingQuery = sqlStatement(
+    $existingQuery = QueryUtils::sqlStatementThrowException(
         "SELECT procedure_specimen_id, uuid
          FROM procedure_specimen
          WHERE procedure_order_id = ?
@@ -299,7 +299,7 @@ function softDeleteRemovedSpecimens($formid, $order_seq, $processedIds): void
     $authUserID = $session->get('authUserID');
     if (empty($processedIds)) {
         // Mark all as deleted
-        sqlStatement(
+        QueryUtils::sqlStatementThrowException(
             "UPDATE procedure_specimen
              SET deleted = 1, updated_by = ?
              WHERE procedure_order_id = ?
@@ -313,7 +313,7 @@ function softDeleteRemovedSpecimens($formid, $order_seq, $processedIds): void
     $placeholders = implode(',', array_fill(0, count($processedIds), '?'));
     $params = array_merge([$authUserID, $formid, $order_seq], $processedIds);
 
-    sqlStatement(
+    QueryUtils::sqlStatementThrowException(
         "UPDATE procedure_specimen
          SET deleted = 1, updated_by = ?
          WHERE procedure_order_id = ?
@@ -335,7 +335,7 @@ function softDeleteRemovedSpecimens($formid, $order_seq, $processedIds): void
 function getOrCreateProcedureType($postData, $index): ?int
 {
     $query_select_pt = 'SELECT * FROM procedure_type WHERE procedure_code = ? AND lab_id = ?';
-    $result_types = sqlQuery(
+    $result_types = QueryUtils::querySingleRow(
         $query_select_pt,
         [$postData['form_proc_code'][$index], $postData['form_lab_id']]
     );
@@ -345,7 +345,7 @@ function getOrCreateProcedureType($postData, $index): ?int
     if ($ptid === 0) {
         $query_insert = 'INSERT INTO procedure_type(name, lab_id, procedure_code, procedure_type, activity, procedure_type_name)
                          VALUES (?, ?, ?, ?, ?, ?)';
-        $ptid = sqlInsert(
+        $ptid = QueryUtils::sqlInsert(
             $query_insert,
             [
                 $postData['form_proc_type_desc'][$index],
@@ -358,7 +358,7 @@ function getOrCreateProcedureType($postData, $index): ?int
         );
 
         $query_update_pt = 'UPDATE procedure_type SET parent = ? WHERE procedure_type_id = ?';
-        sqlQuery($query_update_pt, [$ptid, $ptid]);
+        QueryUtils::sqlStatementThrowException($query_update_pt, [$ptid, $ptid]);
     }
 
     return $ptid;
@@ -374,7 +374,7 @@ function getOrCreateProcedureType($postData, $index): ?int
  */
 function updateProcedureOrderCode($formid, $seq, $data, $ptid): void
 {
-    sqlStatement(
+    QueryUtils::sqlStatementThrowException(
         "UPDATE procedure_order_code SET
            diagnoses = ?,
            procedure_order_title = ?,
@@ -417,7 +417,7 @@ function deleteRemovedOrderCodes($formid, $processedSequences): void
 {
     if (empty($processedSequences)) {
         // If no sequences processed, delete all
-        sqlStatement(
+        QueryUtils::sqlStatementThrowException(
             "DELETE FROM procedure_order_code WHERE procedure_order_id = ?",
             [$formid]
         );
@@ -427,7 +427,7 @@ function deleteRemovedOrderCodes($formid, $processedSequences): void
     $placeholders = implode(',', array_fill(0, count($processedSequences), '?'));
     $params = array_merge([$formid], $processedSequences);
 
-    sqlStatement(
+    QueryUtils::sqlStatementThrowException(
         "DELETE FROM procedure_order_code
          WHERE procedure_order_id = ?
            AND procedure_order_seq NOT IN ($placeholders)",
@@ -450,7 +450,7 @@ function insertProcedureSpecimen($formid, $order_seq, $data)
 
     $session = SessionWrapperFactory::getInstance()->getActiveSession();
     $authUserID = $session->get('authUserID');
-    return sqlInsert(
+    return QueryUtils::sqlInsert(
         "INSERT INTO procedure_specimen SET
          uuid = ?,
          procedure_order_id = ?,
@@ -508,7 +508,7 @@ function insertProcedureSpecimen($formid, $order_seq, $data)
 function updateProcedureSpecimen($specimenId, $data): void
 {
     $session = SessionWrapperFactory::getInstance()->getActiveSession();
-    sqlStatement(
+    QueryUtils::sqlStatementThrowException(
         "UPDATE procedure_specimen SET
          specimen_identifier = ?,
          accession_identifier = ?,
@@ -562,7 +562,7 @@ function deleteRemovedSpecimens($formid, $order_seq, $processedIds): void
 {
     if (empty($processedIds)) {
         // If no specimens processed, delete all for this line
-        sqlStatement(
+        QueryUtils::sqlStatementThrowException(
             "DELETE FROM procedure_specimen
              WHERE procedure_order_id = ?
                AND procedure_order_seq = ?",
@@ -574,7 +574,7 @@ function deleteRemovedSpecimens($formid, $order_seq, $processedIds): void
     $placeholders = implode(',', array_fill(0, count($processedIds), '?'));
     $params = array_merge([$formid, $order_seq], $processedIds);
 
-    sqlStatement(
+    QueryUtils::sqlStatementThrowException(
         "DELETE FROM procedure_specimen
          WHERE procedure_order_id = ?
            AND procedure_order_seq = ?
@@ -596,7 +596,7 @@ function saveProcedureAnswers($formid, $poseq, $ptid, $postData, $index): void
 {
     $prefix = "ans$index" . "_";
 
-    $qres = sqlStatement(
+    $qres = QueryUtils::sqlStatementThrowException(
         "SELECT
             q.procedure_code,
             q.question_code,

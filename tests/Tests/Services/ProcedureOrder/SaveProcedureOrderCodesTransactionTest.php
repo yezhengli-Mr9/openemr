@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace OpenEMR\Tests\Services\ProcedureOrder;
 
 use OpenEMR\Common\Database\QueryUtils;
+use OpenEMR\Common\Database\SqlQueryException;
 use OpenEMR\Core\OEGlobalsBag;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
@@ -83,6 +84,27 @@ class SaveProcedureOrderCodesTransactionTest extends TestCase
         } finally {
             $this->assertSame(['FAST=12 hours', 'GEST=143'], $this->savedAnswers());
             $this->assertFalse(QueryUtils::isInTransaction(), 'The failed save must not leave a transaction open');
+        }
+    }
+
+    #[Test]
+    public function aDatabaseFailureRollsBackBeforeReturning(): void
+    {
+        QueryUtils::sqlStatementThrowException(
+            "CREATE TRIGGER test_qoe_txn_failure BEFORE UPDATE ON procedure_order_code FOR EACH ROW "
+            . "BEGIN IF NEW.procedure_order_id = " . self::ORDER_ID . " THEN "
+            . "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Injected order update failure'; END IF; END"
+        );
+        try {
+            $this->expectException(SqlQueryException::class);
+            try {
+                saveProcedureOrderCodes(self::ORDER_ID, $this->post('8 hours', '21'));
+            } finally {
+                $this->assertSame(['FAST=12 hours', 'GEST=143'], $this->savedAnswers());
+                $this->assertFalse(QueryUtils::isInTransaction(), 'Rollback must finish before returning to the caller');
+            }
+        } finally {
+            QueryUtils::sqlStatementThrowException('DROP TRIGGER test_qoe_txn_failure');
         }
     }
 
